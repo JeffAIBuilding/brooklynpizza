@@ -484,8 +484,12 @@ function FranchiseInquiry() {
       const result = await submitInquiry.mutateAsync({ data: values });
       setSubmittedMessage(result.message);
       form.reset();
-    } catch {
-      setSubmitError('We could not send your inquiry right now. Please try again shortly.');
+    } catch (error) {
+      const data = error && typeof error === 'object' && 'data' in error ? error.data : null;
+      const message = data && typeof data === 'object' && 'error' in data ? data.error : null;
+      setSubmitError(typeof message === 'string'
+        ? message
+        : 'We could not send your inquiry. Please call 033 338 4417 for assistance.');
     }
   };
 

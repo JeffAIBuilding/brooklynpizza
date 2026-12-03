@@ -1,28 +1,10 @@
 import { franchiseInquirySchema } from '../lib/franchise-inquiry';
 
 const OWNER_EMAIL = 'jefflago@hotmail.com';
-const SENDER_EMAIL = 'franchise@brooklynpizza.ph';
+const DEFAULT_SENDER = 'Brooklyn Pizza <franchise@brooklynpizza.ph>';
 const SUCCESS_MESSAGE =
   'Thank you for your interest, We will review and contact you shortly.';
 const MAX_BODY_BYTES = 8_192;
-
-interface EmailAddress {
-  email: string;
-  name?: string;
-}
-
-interface EmailPayload {
-  to: string;
-  from: string | EmailAddress;
-  replyTo?: string | EmailAddress;
-  subject: string;
-  text: string;
-  html?: string;
-}
-
-interface EmailBinding {
-  send(message: EmailPayload): Promise<{ messageId: string }>;
-}
 
 interface RateLimitBinding {
   limit(input: { key: string }): Promise<{ success: boolean }>;
@@ -30,7 +12,8 @@ interface RateLimitBinding {
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
-  EMAIL: EmailBinding;
+  RESEND_API_KEY?: string;
+  RESEND_FROM?: string;
   FRANCHISE_RATE_LIMITER: RateLimitBinding;
 }
 
@@ -124,21 +107,46 @@ async function submitFranchiseInquiry(request: Request, env: Env): Promise<Respo
     <p><strong>Desired shop location:</strong> ${escapeHtml(location)}</p>
   `;
 
+  const deliveryError = {
+    error: 'We could not send your inquiry. Please call 033 338 4417 while we resolve email delivery.',
+  };
+  if (!env.RESEND_API_KEY?.trim()) {
+    console.warn('franchise_email_failed', { provider: 'resend', code: 'missing_api_key' });
+    return jsonResponse(deliveryError, 503);
+  }
+
   try {
-    await env.EMAIL.send({
-      to: OWNER_EMAIL,
-      from: { email: SENDER_EMAIL, name: 'Brooklyn Pizza PH' },
-      replyTo: email,
-      subject: 'Brooklyn Pizza PH — Franchise inquiry',
-      text,
-      html,
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'BrooklynPizza/1.0',
+      },
+      body: JSON.stringify({
+        to: [OWNER_EMAIL],
+        from: env.RESEND_FROM || DEFAULT_SENDER,
+        reply_to: email,
+        subject: 'Brooklyn Pizza — Franchise inquiry',
+        text,
+        html,
+      }),
+      signal: AbortSignal.timeout(15_000),
     });
+    const result: unknown = await response.json();
+    const data = result && typeof result === 'object' ? result as Record<string, unknown> : {};
+    if (!response.ok || typeof data.id !== 'string' || !data.id) {
+      console.warn('franchise_email_failed', {
+        provider: 'resend',
+        status: response.status,
+        code: typeof data.name === 'string' ? data.name : 'invalid_provider_response',
+      });
+      return jsonResponse(deliveryError, 503);
+    }
     return jsonResponse({ message: SUCCESS_MESSAGE });
   } catch {
-    return jsonResponse(
-      { error: 'We could not send your inquiry right now. Please try again shortly.' },
-      503,
-    );
+    console.warn('franchise_email_failed', { provider: 'resend', code: 'request_failed' });
+    return jsonResponse(deliveryError, 503);
   }
 }
 
